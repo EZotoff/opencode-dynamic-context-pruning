@@ -42,6 +42,7 @@ function buildConfig(permission: "allow" | "ask" | "deny" = "allow"): PluginConf
             mode: "message",
             permission,
             showCompression: false,
+            summaryBuffer: true,
             maxContextLimit: 150000,
             minContextLimit: 50000,
             nudgeFrequency: 5,
@@ -49,6 +50,9 @@ function buildConfig(permission: "allow" | "ask" | "deny" = "allow"): PluginConf
             nudgeForce: "soft",
             protectedTools: ["task"],
             protectUserMessages: false,
+            retentionMode: "bounded",
+            maxArchivedSummaryTokens: 1200,
+            maxPayloadBytes: null,
         },
         strategies: {
             deduplication: {
@@ -64,6 +68,75 @@ function buildConfig(permission: "allow" | "ask" | "deny" = "allow"): PluginConf
     }
 }
 
+function buildToolMessage(id: string, callID: string, output: string): WithParts {
+    return {
+        info: {
+            id,
+            role: "assistant",
+            sessionID: "session-1",
+            agent: "assistant",
+            model: {
+                providerID: "anthropic",
+                modelID: "claude-test",
+            },
+            time: { created: 1 },
+        } as WithParts["info"],
+        parts: [
+            {
+                id: `${id}-part`,
+                messageID: id,
+                sessionID: "session-1",
+                type: "tool",
+                tool: "bash",
+                callID,
+                state: {
+                    status: "completed",
+                    input: { command: `run-${callID}` },
+                    output,
+                },
+            },
+        ],
+    }
+}
+
+function createRecordingLogger() {
+    const infos: Array<{ message: string; data?: any }> = []
+    const warnings: Array<{ message: string; data?: any }> = []
+    const savedContexts: Array<{ sessionId: string; messages: WithParts[] }> = []
+
+    return {
+        infos,
+        warnings,
+        savedContexts,
+        logger: {
+            info(message: string, data?: any) {
+                infos.push({ message, data })
+            },
+            warn(message: string, data?: any) {
+                warnings.push({ message, data })
+            },
+            debug() {},
+            error() {},
+            async saveContext(sessionId: string, messages: WithParts[]) {
+                savedContexts.push({
+                    sessionId,
+                    messages: JSON.parse(JSON.stringify(messages)),
+                })
+            },
+        },
+    }
+}
+
+function createClient(parentID?: string) {
+    return {
+        session: {
+            get: async () => ({
+                data: parentID ? { parentID } : {},
+            }),
+        },
+    }
+}
+
 function buildMessage(id: string, role: "user" | "assistant", text: string): WithParts {
     return {
         info: {
@@ -71,6 +144,10 @@ function buildMessage(id: string, role: "user" | "assistant", text: string): Wit
             role,
             sessionID: "session-1",
             agent: "assistant",
+            model: {
+                providerID: "anthropic",
+                modelID: "claude-test",
+            },
             time: { created: 1 },
         } as WithParts["info"],
         parts: [
@@ -148,6 +225,96 @@ test("chat message transform drops messages without info instead of crashing", a
 
     assert.equal(state.sessionId, null)
     assert.equal(output.messages.length, 0)
+})
+
+test("chat message transform applies final byte-budget gate before saving context", async () => {
+    const state = createSessionState()
+    const recording = createRecordingLogger()
+    const config = buildConfig("allow")
+    config.compress.maxPayloadBytes = 110_000
+    const handler = createChatMessageTransformHandler(
+        createClient() as any,
+        state,
+        recording.logger as any,
+        config,
+        {
+            reload() {},
+            getRuntimePrompts() {
+                return {} as any
+            },
+        } as any,
+        { global: undefined, agents: {} },
+    )
+    const hugeOutput = `PASS suite\n/tmp/project/result.log\n${"payload ".repeat(20_000)}\nFAIL suite`
+    const output = {
+        messages: [
+            buildToolMessage("assistant-tool-1", "call-1", hugeOutput),
+            buildToolMessage("assistant-tool-2", "call-2", hugeOutput),
+            buildMessage("user-1", "user", "Keep the newest user frontier intact."),
+        ],
+    }
+
+    await handler({}, output)
+
+    const compactedOutput = (output.messages[0]?.parts[0] as any)?.state?.output
+    assert.match(String(compactedOutput), /Byte budget compacted tool output/)
+    assert.equal(recording.savedContexts.length, 1)
+    assert.equal(recording.savedContexts[0]?.sessionId, "session-1")
+    assert.match(
+        String(((recording.savedContexts[0]?.messages[0] as any)?.parts?.[0] as any)?.state?.output),
+        /Byte budget compacted tool output/,
+    )
+
+    const gateLog = recording.infos.find(
+        (entry) => entry.message === "Processed byte budget gate" && entry.data?.phase === "final",
+    )
+    assert.ok(gateLog)
+    assert.ok(gateLog?.data?.startingBytes > gateLog?.data?.endingBytes)
+    assert.ok(gateLog?.data?.affectedCallIds.includes("call-1"))
+    assert.ok(gateLog?.data?.reductionPasses.includes("compactCompletedToolOutputs"))
+})
+
+test("chat message transform applies emergency byte-budget gate before blocked subagent return", async () => {
+    const state = createSessionState()
+    const recording = createRecordingLogger()
+    const config = buildConfig("allow")
+    config.compress.maxPayloadBytes = 70_000
+    const handler = createChatMessageTransformHandler(
+        createClient("parent-1") as any,
+        state,
+        recording.logger as any,
+        config,
+        {
+            reload() {},
+            getRuntimePrompts() {
+                return {} as any
+            },
+        } as any,
+        { global: undefined, agents: {} },
+    )
+    const repeatedScaffold = `${"/review-work Follow the protocol exactly. ".repeat(1_200)}\nPROVIDE EXACTLY ONE GOAL.`
+    const output = {
+        messages: [
+            buildMessage("assistant-1", "assistant", repeatedScaffold),
+            buildMessage("assistant-2", "assistant", repeatedScaffold),
+            buildMessage("user-1", "user", "Subagent frontier request."),
+        ],
+    }
+
+    await handler({}, output)
+
+    assert.equal(state.isSubAgent, true)
+    assert.match(String((output.messages[0]?.parts[0] as any)?.text), /Older repeated scaffold omitted/)
+    assert.equal(recording.savedContexts.length, 0)
+
+    const gateLog = recording.infos.find(
+        (entry) =>
+            entry.message === "Processed byte budget gate" &&
+            entry.data?.phase === "subagent-early-return",
+    )
+    assert.ok(gateLog)
+    assert.ok(gateLog?.data?.startingBytes > gateLog?.data?.endingBytes)
+    assert.ok(gateLog?.data?.reductionPasses.includes("collapseRepeatedScaffolds"))
 })
 
 test("command execute exits after effective permission resolves to deny", async () => {

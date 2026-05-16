@@ -155,11 +155,21 @@ export function loadPruneMessagesState(
                       ),
                   ]
                 : []
+            const archivedBlockIds = Array.isArray((entry as PrunedMessageEntry).archivedBlockIds)
+                ? [
+                      ...new Set(
+                          (entry as PrunedMessageEntry).archivedBlockIds.filter(
+                              (id): id is number => Number.isInteger(id) && id > 0,
+                          ),
+                      ),
+                  ]
+                : []
 
             state.byMessageId.set(messageId, {
                 tokenCount,
                 allBlockIds,
                 activeBlockIds,
+                archivedBlockIds,
             })
         }
     }
@@ -243,6 +253,11 @@ export function loadPruneMessagesState(
                         ? block.deactivatedByBlockId
                         : undefined,
                 summary: typeof block.summary === "string" ? block.summary : "",
+                retentionMode:
+                    block.retentionMode === "bounded" || block.retentionMode === "reversible"
+                        ? block.retentionMode
+                        : undefined,
+                archiveRawMessages: block.archiveRawMessages === true,
             })
         }
     }

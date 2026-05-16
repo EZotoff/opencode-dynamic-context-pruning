@@ -105,4 +105,5 @@ export interface CompressionStateInput {
     compressMessageId: string
     compressCallId?: string
     summaryTokens: number
+    retentionMode?: "reversible" | "bounded"
 }

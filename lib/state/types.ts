@@ -26,6 +26,7 @@ export interface PrunedMessageEntry {
     tokenCount: number
     allBlockIds: number[]
     activeBlockIds: number[]
+    archivedBlockIds: number[]
 }
 
 export type CompressionMode = "range" | "message" | "prune"
@@ -57,6 +58,8 @@ export interface CompressionBlock {
     deactivatedAt?: number
     deactivatedByBlockId?: number
     summary: string
+    retentionMode?: "reversible" | "bounded"
+    archiveRawMessages?: boolean
 }
 
 export interface PruneMessagesState {

@@ -219,7 +219,10 @@ const filterCompressedRanges = (
 
         // Skip messages that are in the prune list
         const pruneEntry = state.prune.messages.byMessageId.get(msgId)
-        if (pruneEntry && pruneEntry.activeBlockIds.length > 0) {
+        if (
+            pruneEntry &&
+            (pruneEntry.activeBlockIds.length > 0 || pruneEntry.archivedBlockIds.length > 0)
+        ) {
             continue
         }
 

@@ -58,3 +58,44 @@ Rules:
 BATCHING
 When multiple independent ranges are ready and their boundaries do not overlap, include all of them as separate entries in the \`content\` array of a single tool call. Each entry should have its own \`startId\`, \`endId\`, and \`summary\`.
 `
+
+export const COMPRESS_RANGE_BOUNDED = `Collapse a range in the conversation into a concise bounded summary.
+
+THE SUMMARY
+Produce a lean, self-contained summary that stays within the configured token budget (maxArchivedSummaryTokens). Do NOT use \`(bN)\` or \`{block_N}\` placeholders — they are forbidden. Summarize any previously compressed blocks in-line instead of referencing them.
+
+HEADINGS
+Use these rolling headings to structure the summary:
+
+- Goals — what was being pursued
+- Decisions — key choices made and why
+- Constraints — discovered limitations or requirements
+- Open Items — unresolved questions or next steps
+- Artifacts — files, components, or outputs produced
+
+USER INTENT FIDELITY
+When the compressed range includes user messages, preserve the user's intent with extra care. Do not change scope, constraints, priorities, acceptance criteria, or requested outcomes.
+Directly quote user messages when they are short enough to include safely. Direct quotes are preferred when they best preserve exact meaning.
+
+BE CONCISE. Strip away the noise: failed attempts that led nowhere, verbose tool outputs, back-and-forth exploration. What remains should be pure signal — golden nuggets of detail that preserve full understanding with zero ambiguity. Stay within the token budget; if you are near the limit, tighten prose and drop lower-priority items.
+
+BOUNDARY IDS
+You specify boundaries by ID using the injected IDs visible in the conversation:
+
+- \`mNNNN\` IDs identify raw messages
+- \`bN\` IDs identify previously compressed blocks
+
+Each message has an ID inside XML metadata tags like \`<dcp-message-id>...</dcp-message-id>\`.
+The same ID tag appears in every tool output of the message it belongs to — each unique ID identifies one complete message.
+Treat these tags as boundary metadata only, not as tool result content.
+
+Rules:
+
+- Pick \`startId\` and \`endId\` directly from injected IDs in context.
+- IDs must exist in the current visible context.
+- \`startId\` must appear before \`endId\`.
+- Do not invent IDs. Use only IDs that are present in context.
+
+BATCHING
+When multiple independent ranges are ready and their boundaries do not overlap, include all of them as separate entries in the \`content\` array of a single tool call. Each entry should have its own \`startId\`, \`endId\`, and \`summary\`.
+`

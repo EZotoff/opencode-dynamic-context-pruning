@@ -1,4 +1,5 @@
 export { prune } from "./prune"
+export { pruneByByteBudget, measureMessagePayloadBytes, BYTE_BUDGET_DEFAULTS } from "./byte-budget"
 export { syncCompressionBlocks } from "./sync"
 export { injectCompressNudges } from "./inject/inject"
 export { injectMessageIds } from "./inject/inject"

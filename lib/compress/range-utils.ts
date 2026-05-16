@@ -1,4 +1,5 @@
 import type { CompressionBlock, SessionState } from "../state"
+import { countTokens } from "../token-utils"
 import { resolveAnchorMessageId, resolveBoundaryIds, resolveSelection } from "./search"
 import type {
     BoundaryReference,
@@ -10,6 +11,7 @@ import type {
 } from "./types"
 
 const BLOCK_PLACEHOLDER_REGEX = /\(b(\d+)\)|\{block_(\d+)\}/gi
+const BOUNDED_TRUNCATION_MARKER = "Older archived detail omitted."
 
 export function validateArgs(args: CompressRangeToolArgs): void {
     if (typeof args.topic !== "string" || args.topic.trim().length === 0) {
@@ -104,12 +106,13 @@ export function parseBlockPlaceholders(summary: string): ParsedBlockPlaceholder[
     const placeholders: ParsedBlockPlaceholder[] = []
     const regex = new RegExp(BLOCK_PLACEHOLDER_REGEX)
 
-    let match: RegExpExecArray | null
-    while ((match = regex.exec(summary)) !== null) {
+    let match = regex.exec(summary)
+    while (match !== null) {
         const full = match[0]
         const blockIdPart = match[1] || match[2]
         const parsed = Number.parseInt(blockIdPart, 10)
         if (!Number.isInteger(parsed)) {
+            match = regex.exec(summary)
             continue
         }
 
@@ -119,6 +122,8 @@ export function parseBlockPlaceholders(summary: string): ParsedBlockPlaceholder[
             startIndex: match.index,
             endIndex: match.index + full.length,
         })
+
+        match = regex.exec(summary)
     }
 
     return placeholders
@@ -262,6 +267,36 @@ export function appendMissingBlockSummaries(
         expandedSummary: summary + heading + missingSummaries.join(""),
         consumedBlockIds: consumed,
     }
+}
+
+export function normalizeBoundedRangeSummary(
+    summary: string,
+    maxArchivedSummaryTokens: number,
+): string {
+    let normalized = summary.replace(BLOCK_PLACEHOLDER_REGEX, "").replace(/\n{3,}/g, "\n\n").trim()
+    const tokens = countTokens(normalized)
+    if (tokens <= maxArchivedSummaryTokens) {
+        return normalized
+    }
+
+    const tailTokens = countTokens(`\n\n${BOUNDED_TRUNCATION_MARKER}`)
+    const budget = Math.max(1, maxArchivedSummaryTokens - tailTokens)
+    const words = normalized.split(/\s+/)
+
+    let low = 0
+    let high = words.length
+    while (low < high) {
+        const mid = Math.floor((low + high + 1) / 2)
+        const candidate = words.slice(0, mid).join(" ")
+        if (countTokens(candidate) <= budget) {
+            low = mid
+        } else {
+            high = mid - 1
+        }
+    }
+
+    normalized = words.slice(0, low).join(" ").trim()
+    return `${normalized}\n\n${BOUNDED_TRUNCATION_MARKER}`
 }
 
 function restoreSummary(summary: string): string {

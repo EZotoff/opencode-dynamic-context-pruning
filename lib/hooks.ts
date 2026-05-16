@@ -8,6 +8,7 @@ import {
     injectCompressNudges,
     injectExtendedSubAgentResults,
     injectMessageIds,
+    pruneByByteBudget,
     prune,
     stripHallucinations,
     stripHallucinationsFromString,
@@ -118,6 +119,8 @@ export function createChatMessageTransformHandler(
         syncCompressPermissionState(state, config, hostPermissions, output.messages)
 
         if (state.isSubAgent && !config.experimental.allowSubAgents) {
+            assignMessageRefs(state, output.messages)
+            applyByteBudgetGate(state, logger, config, output.messages, "subagent-early-return")
             return
         }
 
@@ -148,11 +151,40 @@ export function createChatMessageTransformHandler(
         injectMessageIds(state, config, output.messages, compressionPriorities)
         applyPendingManualTrigger(state, output.messages, logger)
         stripStaleMetadata(output.messages)
+        applyByteBudgetGate(state, logger, config, output.messages, "final")
 
         if (state.sessionId) {
             await logger.saveContext(state.sessionId, output.messages)
         }
     }
+}
+
+function applyByteBudgetGate(
+    state: SessionState,
+    logger: Logger,
+    config: PluginConfig,
+    messages: WithParts[],
+    phase: "subagent-early-return" | "final",
+): void {
+    if (config.compress.maxPayloadBytes === null || config.compress.maxPayloadBytes === undefined) {
+        return
+    }
+
+    const result = pruneByByteBudget(state, logger, messages, {
+        maxPayloadBytes: config.compress.maxPayloadBytes,
+    })
+
+    logger.info("Processed byte budget gate", {
+        phase,
+        maxPayloadBytes: config.compress.maxPayloadBytes,
+        startingBytes: result.startingBytes,
+        endingBytes: result.endingBytes,
+        changed: result.changed,
+        affectedMessageRefs: result.affectedMessageRefs,
+        affectedCallIds: result.affectedCallIds,
+        reductionPasses: result.reductionPasses,
+        failClosedReason: result.failClosedReason,
+    })
 }
 
 export function createCommandExecuteHandler(

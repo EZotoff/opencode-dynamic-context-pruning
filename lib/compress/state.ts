@@ -134,6 +134,8 @@ export function applyCompressionState(
         effectiveToolIds: [...effectiveToolIds],
         createdAt,
         summary,
+        retentionMode: input.retentionMode || "reversible",
+        archiveRawMessages: input.retentionMode === "bounded" && input.mode === "range",
     }
 
     messagesState.blocksById.set(blockId, block)
@@ -196,11 +198,15 @@ export function applyCompressionState(
                 tokenCount,
                 allBlockIds: [blockId],
                 activeBlockIds: [blockId],
+                archivedBlockIds: [],
             })
             continue
         }
 
         existing.tokenCount = Math.max(existing.tokenCount, tokenCount)
+        existing.archivedBlockIds = Array.isArray(existing.archivedBlockIds)
+            ? existing.archivedBlockIds
+            : []
         if (!existing.allBlockIds.includes(blockId)) {
             existing.allBlockIds.push(blockId)
         }
@@ -218,6 +224,9 @@ export function applyCompressionState(
         if (!existing) {
             continue
         }
+        existing.archivedBlockIds = Array.isArray(existing.archivedBlockIds)
+            ? existing.archivedBlockIds
+            : []
         if (!existing.allBlockIds.includes(blockId)) {
             existing.allBlockIds.push(blockId)
         }

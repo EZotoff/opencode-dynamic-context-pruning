@@ -2,11 +2,13 @@ import { tool } from "@opencode-ai/plugin"
 import type { ToolContext } from "./types"
 import { countTokens } from "../token-utils"
 import { RANGE_FORMAT_EXTENSION } from "../prompts/extensions/tool"
+import { COMPRESS_RANGE_BOUNDED } from "../prompts/compress-range"
 import { finalizeSession, prepareSession, type NotificationEntry } from "./pipeline"
 import { appendProtectedTools, appendProtectedUserMessages } from "./protected-content"
 import {
     appendMissingBlockSummaries,
     injectBlockPlaceholders,
+    normalizeBoundedRangeSummary,
     parseBlockPlaceholders,
     resolveRanges,
     validateArgs,
@@ -52,9 +54,12 @@ function buildSchema() {
 export function createCompressRangeTool(ctx: ToolContext): ReturnType<typeof tool> {
     ctx.prompts.reload()
     const runtimePrompts = ctx.prompts.getRuntimePrompts()
+    const isBounded =
+        ctx.config.compress.retentionMode === "bounded" && ctx.config.compress.mode === "range"
+    const compressPrompt = isBounded ? COMPRESS_RANGE_BOUNDED : runtimePrompts.compressRange
 
     return tool({
-        description: runtimePrompts.compressRange + RANGE_FORMAT_EXTENSION,
+        description: compressPrompt + RANGE_FORMAT_EXTENSION,
         args: buildSchema(),
         async execute(args, toolCtx) {
             const input = args as CompressRangeToolArgs
@@ -81,58 +86,111 @@ export function createCompressRangeTool(ctx: ToolContext): ReturnType<typeof too
                 consumedBlockIds: number[]
             }> = []
             let totalCompressedMessages = 0
+            const maxArchivedSummaryTokens = ctx.config.compress.maxArchivedSummaryTokens ?? 1200
 
             for (const plan of resolvedPlans) {
-                const parsedPlaceholders = parseBlockPlaceholders(plan.entry.summary)
-                const missingBlockIds = validateSummaryPlaceholders(
-                    parsedPlaceholders,
-                    plan.selection.requiredBlockIds,
-                    plan.selection.startReference,
-                    plan.selection.endReference,
-                    searchContext.summaryByBlockId,
-                )
+                if (isBounded) {
+                    const consumedBlockIds = [...plan.selection.requiredBlockIds]
+                    const boundaryIds = new Set<number>()
+                    if (
+                        plan.selection.startReference.kind === "compressed-block" &&
+                        plan.selection.startReference.blockId !== undefined
+                    ) {
+                        boundaryIds.add(plan.selection.startReference.blockId)
+                    }
+                    if (
+                        plan.selection.endReference.kind === "compressed-block" &&
+                        plan.selection.endReference.blockId !== undefined
+                    ) {
+                        boundaryIds.add(plan.selection.endReference.blockId)
+                    }
+                    for (const id of boundaryIds) {
+                        if (!consumedBlockIds.includes(id)) {
+                            consumedBlockIds.push(id)
+                        }
+                    }
 
-                const injected = injectBlockPlaceholders(
-                    plan.entry.summary,
-                    parsedPlaceholders,
-                    searchContext.summaryByBlockId,
-                    plan.selection.startReference,
-                    plan.selection.endReference,
-                )
+                    const summaryWithUsers = appendProtectedUserMessages(
+                        plan.entry.summary,
+                        plan.selection,
+                        searchContext,
+                        ctx.state,
+                        ctx.config.compress.protectUserMessages,
+                    )
 
-                const summaryWithUsers = appendProtectedUserMessages(
-                    injected.expandedSummary,
-                    plan.selection,
-                    searchContext,
-                    ctx.state,
-                    ctx.config.compress.protectUserMessages,
-                )
+                    const summaryWithTools = await appendProtectedTools(
+                        ctx.client,
+                        ctx.state,
+                        ctx.config.experimental.allowSubAgents,
+                        summaryWithUsers,
+                        plan.selection,
+                        searchContext,
+                        ctx.config.compress.protectedTools,
+                        ctx.config.protectedFilePatterns,
+                    )
 
-                const summaryWithTools = await appendProtectedTools(
-                    ctx.client,
-                    ctx.state,
-                    ctx.config.experimental.allowSubAgents,
-                    summaryWithUsers,
-                    plan.selection,
-                    searchContext,
-                    ctx.config.compress.protectedTools,
-                    ctx.config.protectedFilePatterns,
-                )
+                    preparedPlans.push({
+                        entry: plan.entry,
+                        selection: plan.selection,
+                        anchorMessageId: plan.anchorMessageId,
+                        finalSummary: normalizeBoundedRangeSummary(
+                            summaryWithTools,
+                            maxArchivedSummaryTokens,
+                        ),
+                        consumedBlockIds,
+                    })
+                } else {
+                    const parsedPlaceholders = parseBlockPlaceholders(plan.entry.summary)
+                    const missingBlockIds = validateSummaryPlaceholders(
+                        parsedPlaceholders,
+                        plan.selection.requiredBlockIds,
+                        plan.selection.startReference,
+                        plan.selection.endReference,
+                        searchContext.summaryByBlockId,
+                    )
 
-                const completedSummary = appendMissingBlockSummaries(
-                    summaryWithTools,
-                    missingBlockIds,
-                    searchContext.summaryByBlockId,
-                    injected.consumedBlockIds,
-                )
+                    const injected = injectBlockPlaceholders(
+                        plan.entry.summary,
+                        parsedPlaceholders,
+                        searchContext.summaryByBlockId,
+                        plan.selection.startReference,
+                        plan.selection.endReference,
+                    )
 
-                preparedPlans.push({
-                    entry: plan.entry,
-                    selection: plan.selection,
-                    anchorMessageId: plan.anchorMessageId,
-                    finalSummary: completedSummary.expandedSummary,
-                    consumedBlockIds: completedSummary.consumedBlockIds,
-                })
+                    const summaryWithUsers = appendProtectedUserMessages(
+                        injected.expandedSummary,
+                        plan.selection,
+                        searchContext,
+                        ctx.state,
+                        ctx.config.compress.protectUserMessages,
+                    )
+
+                    const summaryWithTools = await appendProtectedTools(
+                        ctx.client,
+                        ctx.state,
+                        ctx.config.experimental.allowSubAgents,
+                        summaryWithUsers,
+                        plan.selection,
+                        searchContext,
+                        ctx.config.compress.protectedTools,
+                        ctx.config.protectedFilePatterns,
+                    )
+
+                    const completedSummary = appendMissingBlockSummaries(
+                        summaryWithTools,
+                        missingBlockIds,
+                        searchContext.summaryByBlockId,
+                        injected.consumedBlockIds,
+                    )
+
+                    preparedPlans.push({
+                        entry: plan.entry,
+                        selection: plan.selection,
+                        anchorMessageId: plan.anchorMessageId,
+                        finalSummary: completedSummary.expandedSummary,
+                        consumedBlockIds: completedSummary.consumedBlockIds,
+                    })
+                }
             }
 
             const runId = allocateRunId(ctx.state)
@@ -154,6 +212,7 @@ export function createCompressRangeTool(ctx: ToolContext): ReturnType<typeof too
                         compressMessageId: toolCtx.messageID,
                         compressCallId: callId,
                         summaryTokens,
+                        retentionMode: ctx.config.compress.retentionMode || "reversible",
                     },
                     preparedPlan.selection,
                     preparedPlan.anchorMessageId,

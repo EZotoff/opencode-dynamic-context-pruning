@@ -177,6 +177,17 @@ export async function handleRecompressCommand(ctx: RecompressCommandContext): Pr
         return
     }
 
+    if (target.blocks.some((block) => block.archiveRawMessages === true)) {
+        await sendIgnoredMessage(
+            client,
+            sessionId,
+            `Compression ${target.displayId} uses bounded archival retention and cannot be recompressed because its raw history is no longer prompt-eligible.`,
+            params,
+            logger,
+        )
+        return
+    }
+
     const activeMessagesBefore = snapshotActiveMessages(messagesState)
     const activeBlockIdsBefore = new Set(messagesState.activeBlockIds)
 

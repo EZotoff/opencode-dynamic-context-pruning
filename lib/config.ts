@@ -1,11 +1,12 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from "fs"
 import { join, dirname } from "path"
 import { homedir } from "os"
-import { parse } from "jsonc-parser/lib/esm/main.js"
+import { parse } from "jsonc-parser"
 import type { PluginInput } from "@opencode-ai/plugin"
 
 type Permission = "ask" | "allow" | "deny"
 type CompressMode = "range" | "message"
+type RetentionMode = "reversible" | "bounded"
 
 export interface Deduplication {
     enabled: boolean
@@ -26,6 +27,9 @@ export interface CompressConfig {
     nudgeForce: "strong" | "soft"
     protectedTools: string[]
     protectUserMessages: boolean
+    retentionMode: RetentionMode
+    maxArchivedSummaryTokens: number
+    maxPayloadBytes: number | null
 }
 
 export interface Commands {
@@ -122,6 +126,9 @@ export const VALID_CONFIG_KEYS = new Set([
     "compress.nudgeForce",
     "compress.protectedTools",
     "compress.protectUserMessages",
+    "compress.retentionMode",
+    "compress.maxArchivedSummaryTokens",
+    "compress.maxPayloadBytes",
     "strategies",
     "strategies.deduplication",
     "strategies.deduplication.enabled",
@@ -427,6 +434,52 @@ export function validateConfigTypes(config: Record<string, any>): ValidationErro
                 })
             }
 
+            if (compress.retentionMode !== undefined) {
+                const validRetentionModes = ["reversible", "bounded"]
+                if (!validRetentionModes.includes(compress.retentionMode)) {
+                    errors.push({
+                        key: "compress.retentionMode",
+                        expected: '"reversible" | "bounded"',
+                        actual: JSON.stringify(compress.retentionMode),
+                    })
+                }
+            }
+
+            if (compress.maxArchivedSummaryTokens !== undefined) {
+                if (typeof compress.maxArchivedSummaryTokens !== "number") {
+                    errors.push({
+                        key: "compress.maxArchivedSummaryTokens",
+                        expected: "number",
+                        actual: typeof compress.maxArchivedSummaryTokens,
+                    })
+                } else if (compress.maxArchivedSummaryTokens < 1) {
+                    errors.push({
+                        key: "compress.maxArchivedSummaryTokens",
+                        expected: "positive number (>= 1)",
+                        actual: `${compress.maxArchivedSummaryTokens}`,
+                    })
+                }
+            }
+
+            if (compress.maxPayloadBytes !== undefined && compress.maxPayloadBytes !== null) {
+                if (
+                    typeof compress.maxPayloadBytes !== "number" ||
+                    !Number.isInteger(compress.maxPayloadBytes)
+                ) {
+                    errors.push({
+                        key: "compress.maxPayloadBytes",
+                        expected: "integer | null",
+                        actual: typeof compress.maxPayloadBytes,
+                    })
+                } else if (compress.maxPayloadBytes < 65536) {
+                    errors.push({
+                        key: "compress.maxPayloadBytes",
+                        expected: "integer >= 65536",
+                        actual: `${compress.maxPayloadBytes}`,
+                    })
+                }
+            }
+
             if (
                 typeof compress.iterationNudgeThreshold === "number" &&
                 compress.iterationNudgeThreshold < 1
@@ -671,6 +724,9 @@ const defaultConfig: PluginConfig = {
         nudgeForce: "soft",
         protectedTools: [...COMPRESS_DEFAULT_PROTECTED_TOOLS],
         protectUserMessages: false,
+        retentionMode: "reversible",
+        maxArchivedSummaryTokens: 1200,
+        maxPayloadBytes: null,
     },
     strategies: {
         deduplication: {
@@ -836,6 +892,13 @@ function mergeCompress(
         nudgeForce: override.nudgeForce ?? base.nudgeForce,
         protectedTools: [...new Set([...base.protectedTools, ...(override.protectedTools ?? [])])],
         protectUserMessages: override.protectUserMessages ?? base.protectUserMessages,
+        retentionMode: override.retentionMode ?? base.retentionMode,
+        maxArchivedSummaryTokens:
+            override.maxArchivedSummaryTokens ?? base.maxArchivedSummaryTokens,
+        maxPayloadBytes:
+            override.maxPayloadBytes === null
+                ? null
+                : override.maxPayloadBytes ?? base.maxPayloadBytes,
     }
 }
 

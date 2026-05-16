@@ -201,6 +201,17 @@ export async function handleDecompressCommand(ctx: DecompressCommandContext): Pr
         return
     }
 
+    if (target.blocks.some((block) => block.archiveRawMessages === true)) {
+        await sendIgnoredMessage(
+            client,
+            sessionId,
+            `Compression ${target.displayId} uses bounded archival retention and cannot be decompressed to raw history.`,
+            params,
+            logger,
+        )
+        return
+    }
+
     const activeBlocks = target.blocks.filter((block) => block.active)
     if (activeBlocks.length === 0) {
         const activeAncestorBlockId = findActiveAncestorBlockId(messagesState, target)

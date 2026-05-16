@@ -38,9 +38,13 @@ export const syncCompressionBlocks = (
 
     for (const block of orderedBlocks) {
         const hasOriginMessage =
-            typeof block.compressMessageId === "string" &&
-            block.compressMessageId.length > 0 &&
-            messageIds.has(block.compressMessageId)
+            block.archiveRawMessages === true
+                ? typeof block.anchorMessageId === "string" &&
+                  block.anchorMessageId.length > 0 &&
+                  messageIds.has(block.anchorMessageId)
+                : typeof block.compressMessageId === "string" &&
+                  block.compressMessageId.length > 0 &&
+                  messageIds.has(block.compressMessageId)
 
         if (!hasOriginMessage) {
             block.active = false
@@ -97,6 +101,10 @@ export const syncCompressionBlocks = (
 
         entry.allBlockIds = allBlockIds
         entry.activeBlockIds = allBlockIds.filter((id) => messagesState.activeBlockIds.has(id))
+        entry.archivedBlockIds = allBlockIds.filter((id) => {
+            const block = messagesState.blocksById.get(id)
+            return block?.archiveRawMessages === true
+        })
     }
 
     const nextActiveBlockIds = messagesState.activeBlockIds
